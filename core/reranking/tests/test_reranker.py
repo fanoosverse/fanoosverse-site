@@ -1,0 +1,116 @@
+"""
+Unit tests for core/reranking/reranker.py.
+
+No network and no API key needed: a fake client replaces the external API.
+Run from the repository root:
+    python -m unittest core.reranking.tests.test_reranker -v
+"""
+
+import unittest
+
+from core.reranking.client import RerankError
+from core.reranking.config import RerankerConfig
+from core.reranking.models import RerankRequest, RetrievedItem
+from core.reranking.reranker import Reranker, build_document_text
+
+
+class FakeClient:
+    """Returns a fixed list of (index, score) pairs, or raises an error."""
+
+    def __init__(self, pairs=None, error=None):
+        self.pairs = pairs or []
+        self.error = error
+        self.calls = []
+
+    def rerank(self, query, documents, top_n=None):
+        self.calls.append((query, list(documents), top_n))
+        if self.error:
+            raise self.error
+        return self.pairs
+
+
+def make_config(**overrides):
+    values = dict(api_key="test", base_url="http://x", model="fake-model")
+    values.update(overrides)
+    return RerankerConfig(**values)
+
+
+def make_items():
+    return [
+        RetrievedItem(id="a1", score=0.9, payload={
+            "role_normalized": "Data Analyst", "domain": "data",
+            "skills_required": ["sql", "excel"], "city": "Tehran"}),
+        RetrievedItem(id="b2", score=0.8, payload={
+            "role_normalized": "Backend Developer", "domain": "software",
+            "skills_required": ["python", "django"]}),
+        RetrievedItem(id=3, score=0.7, payload={
+            "role_normalized": "ML Engineer", "domain": "ai",
+            "skills_required": ["pytorch"]}),
+    ]
+
+
+class RerankerTests(unittest.TestCase):
+    def test_reorders_and_keeps_id_and_payload(self):
+        client = FakeClient(pairs=[(2, 0.95), (0, 0.40), (1, 0.10)])
+        reranker = Reranker(make_config(), client)
+        items = make_items()
+        response = reranker.rerank(RerankRequest(query="ml job", results=items))
+
+        self.assertFalse(response.fallback_used)
+        self.assertEqual([r.id for r in response.results], [3, "a1", "b2"])
+        self.assertEqual([r.rank for r in response.results], [1, 2, 3])
+        self.assertEqual(response.results[1].payload, items[0].payload)
+        self.assertEqual(response.results[0].retrieval_score, 0.7)
+        self.assertEqual(response.results[0].rerank_score, 0.95)
+
+    def test_limits_output_count(self):
+        client = FakeClient(pairs=[(2, 0.9), (1, 0.5), (0, 0.1)])
+        reranker = Reranker(make_config(), client)
+        request = RerankRequest(query="q", results=make_items(), top_n_output=2)
+        response = reranker.rerank(request)
+        self.assertEqual(len(response.results), 2)
+        self.assertEqual(client.calls[0][2], 2)
+
+    def test_limits_input_count(self):
+        client = FakeClient(pairs=[(0, 0.9), (1, 0.5)])
+        reranker = Reranker(make_config(), client)
+        request = RerankRequest(query="q", results=make_items(), top_n_input=2)
+        reranker.rerank(request)
+        self.assertEqual(len(client.calls[0][1]), 2)
+
+    def test_fallback_keeps_original_order_on_error(self):
+        client = FakeClient(error=RerankError("boom", "transient"))
+        reranker = Reranker(make_config(), client)
+        request = RerankRequest(query="q", results=make_items(), top_n_output=2)
+        response = reranker.rerank(request)
+        self.assertTrue(response.fallback_used)
+        self.assertEqual([r.id for r in response.results], ["a1", "b2"])
+
+    def test_no_fallback_raises_error(self):
+        client = FakeClient(error=RerankError("boom", "fatal"))
+        reranker = Reranker(make_config(), client, fallback_on_error=False)
+        with self.assertRaises(RerankError):
+            reranker.rerank(RerankRequest(query="q", results=make_items()))
+
+    def test_empty_results_do_not_call_api(self):
+        client = FakeClient()
+        reranker = Reranker(make_config(), client)
+        response = reranker.rerank(RerankRequest(query="q", results=[]))
+        self.assertEqual(response.results, [])
+        self.assertEqual(client.calls, [])
+
+    def test_document_text_uses_configured_fields(self):
+        item = make_items()[0]
+        text = build_document_text(item, ("role_normalized", "skills_required"))
+        self.assertIn("role_normalized: Data Analyst", text)
+        self.assertIn("skills_required: sql, excel", text)
+        self.assertNotIn("city", text)
+
+    def test_document_text_falls_back_to_all_fields(self):
+        item = RetrievedItem(id=1, payload={"title": "Some Title"})
+        text = build_document_text(item, ("role_normalized",))
+        self.assertEqual(text, "title: Some Title")
+
+
+if __name__ == "__main__":
+    unittest.main()

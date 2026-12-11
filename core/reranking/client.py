@@ -69,7 +69,10 @@ class RerankClient:
         for attempt in range(attempts):
             try:
                 body = self._post_once(payload)
-                return self._parse(body, len(documents))
+                pairs = self._parse(body, len(documents))
+                if not pairs:
+                    raise RerankError("The API returned no results", "transient")
+                return pairs
             except RerankError as err:
                 if err.kind == "fatal":
                     raise
@@ -111,7 +114,9 @@ class RerankClient:
     def _parse(body, document_count):
         items = None
         if isinstance(body, dict):
-            items = body.get("results") or body.get("data")
+            items = body.get("results")
+            if items is None:  # an empty list is a valid (empty) answer
+                items = body.get("data")
         if not isinstance(items, list):
             message = "Unexpected response format: no results list"
             raise RerankError(message, "fatal")

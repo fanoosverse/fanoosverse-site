@@ -11,7 +11,9 @@ import unittest
 from core.reranking.client import RerankError
 from core.reranking.config import RerankerConfig
 from core.reranking.models import RerankRequest, RetrievedItem
-from core.reranking.reranker import Reranker, build_document_text
+from core.reranking.client import RerankClient
+from core.reranking.reranker import (Reranker, build_document_text,
+                                     rerank_results)
 
 
 class FakeClient:
@@ -30,7 +32,8 @@ class FakeClient:
 
 
 def make_config(**overrides):
-    values = dict(api_key="test", base_url="http://x", model="fake-model")
+    values = dict(api_key="test", base_url="http://x", model="fake-model",
+                  enabled=True)
     values.update(overrides)
     return RerankerConfig(**values)
 
@@ -105,6 +108,71 @@ class RerankerTests(unittest.TestCase):
         self.assertIn("role_normalized: Data Analyst", text)
         self.assertIn("skills_required: sql, excel", text)
         self.assertNotIn("city", text)
+
+    def test_empty_api_result_falls_back_to_original_order(self):
+        client = FakeClient(pairs=[])
+        reranker = Reranker(make_config(), client)
+        response = reranker.rerank(RerankRequest(query="q", results=make_items()))
+        self.assertTrue(response.fallback_used)
+        self.assertEqual(response.fallback_reason, "empty_results")
+        self.assertEqual([r.id for r in response.results], ["a1", "b2", 3])
+
+    def test_empty_api_result_can_raise_when_fallback_is_off(self):
+        reranker = Reranker(make_config(), FakeClient(pairs=[]),
+                            fallback_on_error=False)
+        with self.assertRaises(RerankError):
+            reranker.rerank(RerankRequest(query="q", results=make_items()))
+
+    def test_client_treats_empty_results_as_transient_error(self):
+        class EmptyApi(RerankClient):
+            def _post_once(self, payload):
+                return {"results": []}
+
+        config = make_config(max_retries=1, backoff_seconds=0)
+        with self.assertRaises(RerankError) as caught:
+            EmptyApi(config).rerank("q", ["doc"])
+        self.assertEqual(caught.exception.kind, "transient")
+
+    def test_out_of_range_index_falls_back(self):
+        client = FakeClient(pairs=[(99, 0.9)])
+        reranker = Reranker(make_config(), client)
+        response = reranker.rerank(RerankRequest(query="q", results=make_items()))
+        self.assertTrue(response.fallback_used)
+        self.assertEqual(response.fallback_reason, "unexpected_error")
+
+    def test_unexpected_client_error_falls_back(self):
+        client = FakeClient(error=ValueError("bug"))
+        reranker = Reranker(make_config(), client)
+        response = reranker.rerank(RerankRequest(query="q", results=make_items()))
+        self.assertTrue(response.fallback_used)
+        self.assertEqual(response.fallback_reason, "unexpected_error")
+
+    def test_disabled_module_keeps_order_and_never_calls_api(self):
+        client = FakeClient(pairs=[(2, 0.9)])
+        reranker = Reranker(make_config(enabled=False), client)
+        response = reranker.rerank(RerankRequest(query="q", results=make_items()))
+        self.assertEqual(client.calls, [])
+        self.assertTrue(response.fallback_used)
+        self.assertEqual(response.fallback_reason, "disabled")
+        self.assertEqual([r.id for r in response.results], ["a1", "b2", 3])
+
+    def test_api_error_reason_is_reported(self):
+        client = FakeClient(error=RerankError("boom", "transient"))
+        reranker = Reranker(make_config(), client)
+        response = reranker.rerank(RerankRequest(query="q", results=make_items()))
+        self.assertEqual(response.fallback_reason, "api_error:transient")
+
+    def test_rerank_results_never_raises_on_bad_input(self):
+        output = rerank_results("q", [{"bad": 1}, "not a dict"])
+        self.assertTrue(output["fallback_used"])
+        self.assertEqual(output["fallback_reason"], "invalid_input")
+
+    def test_rerank_results_accepts_point_id_and_is_disabled_by_default(self):
+        items = [{"point_id": "p1", "score": 0.9, "payload": {"text": "x"}},
+                 {"id": "p2", "score": 0.5, "payload": {}}]
+        output = rerank_results("q", items)
+        self.assertEqual([r["id"] for r in output["results"]], ["p1", "p2"])
+        self.assertEqual(output["fallback_reason"], "disabled")
 
     def test_accepts_point_id_name(self):
         item = RetrievedItem(point_id="p9", score=0.5, payload={"text": "x"})

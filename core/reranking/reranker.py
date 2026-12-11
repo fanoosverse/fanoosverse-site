@@ -6,9 +6,13 @@ the Retrieval service, asks the external rerank API for new relevance
 scores, and returns the same ads in the new order. The ad id and the
 original payload are copied unchanged.
 
-If the external API fails (timeout, rate limit, bad key, ...), the module
-does not crash the pipeline: it returns the original Retrieval order and
-sets fallback_used=True in the response.
+The module is an OPTIONAL component and never interrupts the pipeline:
+the original Retrieval order is returned (with fallback_used=True and a
+fallback_reason) when
+    - reranking is disabled (RERANKER_ENABLED is not true),
+    - the external API fails (timeout, rate limit, bad key, ...),
+    - the API answers with an empty or invalid result,
+    - or anything unexpected happens inside the module.
 
 Usage:
     from core.reranking.reranker import Reranker
@@ -70,6 +74,9 @@ class Reranker:
         if not candidates:
             return RerankResponse(query=request.query, results=[],
                                   model=self.config.model)
+        if not self.config.enabled:
+            return self._fallback(request, candidates, top_out, started,
+                                  "disabled")
 
         documents = [
             build_document_text(item, self.config.text_fields)
@@ -78,13 +85,27 @@ class Reranker:
 
         try:
             pairs = self.client.rerank(request.query, documents, top_n=top_out)
+            results = self._build_results(candidates, pairs, top_out)
         except RerankError as err:
             if not self.fallback_on_error:
                 raise
             logger.error("Reranking failed (%s): %s", err.kind, err)
-            return self._fallback(request, candidates, top_out, started)
+            return self._fallback(request, candidates, top_out, started,
+                                  "api_error:" + err.kind)
+        except Exception as err:  # a bug must never break the pipeline
+            if not self.fallback_on_error:
+                raise
+            logger.exception("Unexpected error in reranking: %s", err)
+            return self._fallback(request, candidates, top_out, started,
+                                  "unexpected_error")
 
-        results = self._build_results(candidates, pairs, top_out)
+        if not results:
+            logger.error("The rerank API returned no usable results")
+            if not self.fallback_on_error:
+                raise RerankError("The API returned no results", "transient")
+            return self._fallback(request, candidates, top_out, started,
+                                  "empty_results")
+
         return RerankResponse(
             query=request.query,
             results=results,
@@ -114,7 +135,7 @@ class Reranker:
                 break
         return results
 
-    def _fallback(self, request, candidates, top_out, started):
+    def _fallback(self, request, candidates, top_out, started, reason):
         results = [
             RerankedItem(
                 id=item.id,
@@ -131,6 +152,7 @@ class Reranker:
             model=self.config.model,
             latency_ms=self._elapsed_ms(started),
             fallback_used=True,
+            fallback_reason=reason,
         )
 
     @staticmethod
@@ -138,16 +160,44 @@ class Reranker:
         return round((time.perf_counter() - started) * 1000, 1)
 
 
+def _passthrough(query, results, top_n_output, reason):
+    """Original order, in the standard output shape, for unusable input."""
+    limit = top_n_output or RerankerConfig.from_env().top_n_output
+    items = []
+    for position, raw in enumerate(list(results or [])[:limit]):
+        raw = raw if isinstance(raw, dict) else {}
+        score = raw.get("score", 0.0)
+        items.append({
+            "id": raw.get("id", raw.get("point_id")),
+            "rank": position + 1,
+            "rerank_score": score,
+            "retrieval_score": score,
+            "payload": raw.get("payload", {}),
+        })
+    return {"query": query, "results": items, "model": "", "latency_ms": 0.0,
+            "fallback_used": True, "fallback_reason": reason}
+
+
 def rerank_results(query, results, top_n_input=None, top_n_output=None):
     """Convenience function for the RAG pipeline.
 
-    results is a list of dicts with the keys id, score and payload (the
-    standard Retrieval output). Returns a plain dict ready to be serialized.
+    results is a list of dicts with the keys id (or point_id), score and
+    payload (the standard Retrieval output). Returns a plain dict ready to be
+    serialized. It never raises: on any problem the original order is returned
+    with fallback_used=True.
     """
-    request = RerankRequest(
-        query=query,
-        results=[RetrievedItem(**item) for item in results],
-        top_n_input=top_n_input,
-        top_n_output=top_n_output,
-    )
-    return Reranker().rerank(request).model_dump()
+    try:
+        request = RerankRequest(
+            query=query,
+            results=[RetrievedItem(**item) for item in results],
+            top_n_input=top_n_input,
+            top_n_output=top_n_output,
+        )
+    except Exception as err:
+        logger.error("Reranking input is invalid: %s", err)
+        return _passthrough(query, results, top_n_output, "invalid_input")
+    try:
+        return Reranker().rerank(request).model_dump()
+    except Exception as err:
+        logger.exception("Reranking could not run: %s", err)
+        return _passthrough(query, results, top_n_output, "unexpected_error")

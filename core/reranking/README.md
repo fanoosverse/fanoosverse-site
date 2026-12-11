@@ -17,8 +17,9 @@ CPU usage are negligible on the 4 GB / 2-core server.
 | Item | State |
 |------|-------|
 | Data contracts, config, API client, reranking logic | Done |
-| Unit tests (no network, no API key needed) | Done, 8 tests passing |
-| Live connection to the external API | Pending: API key and provider confirmation |
+| Unit tests (no network, no API key needed) | Done, 18 tests passing |
+| Optional component | Disabled by default (`RERANKER_ENABLED=false`); never interrupts Retrieval |
+| Live connection to the external API | **Pending**: API key and rerank model are not confirmed yet. Nothing in this module has been verified against a real API. Live verification must be done before enabling it in production |
 | Text fields used to represent an ad | Matched to the sample vector files (`payload` keys); to be confirmed against the real Retrieval output |
 | Evaluation script and sample queries | Done (`evaluation/evaluate.py`); real numbers pending live API and real Retrieval output |
 | Resource usage and cost report | Pending: needs live API |
@@ -45,6 +46,7 @@ environment variables. See `.env.example`.
 
 | Variable | Meaning | Default |
 |----------|---------|---------|
+| `RERANKER_ENABLED` | Turns reranking on. When false, the original Retrieval order is returned and the API is never called | `false` |
 | `RERANKER_API_KEY` | API key. If empty, inherited from `EXTRACTOR_API_KEY` only when the base URL is the same | none |
 | `RERANKER_BASE_URL` | Provider base URL | inherited from `EXTRACTOR_BASE_URL` |
 | `RERANKER_MODEL` | Rerank model name | none (required) |
@@ -88,7 +90,8 @@ The key is never written in code and is hidden from `repr()` and logs.
   ],
   "model": "rerank-model-name",
   "latency_ms": 412.5,
-  "fallback_used": false
+  "fallback_used": false,
+  "fallback_reason": ""
 }
 ```
 
@@ -117,7 +120,10 @@ For typed access use `Reranker().rerank(RerankRequest(...))` directly.
 |-----------|-----------|
 | Network error, timeout, HTTP 408/409/425/429, HTTP 5xx | Treated as transient: retried with exponential backoff (honours `Retry-After`, max wait 30 s) |
 | HTTP 400/401/402/403/404, missing settings, unexpected response format | Treated as fatal: not retried |
-| Any failure after retries | **Fallback**: the original Retrieval order is returned (cut to `top_n_output`) and `fallback_used` is `true`, so the RAG pipeline never breaks |
+| Empty `results` list from the API | Treated as a transient failure (retried), then fallback |
+| Any failure after retries, or any unexpected error inside the module | **Fallback**: the original Retrieval order is returned (cut to `top_n_output`), `fallback_used` is `true` and `fallback_reason` tells why (`api_error:<kind>`, `empty_results`, `unexpected_error`), so the RAG pipeline never breaks |
+| `RERANKER_ENABLED` is not true | Fallback with `fallback_reason="disabled"`; no API call is made |
+| Invalid input to `rerank_results()` | Original order is returned with `fallback_reason="invalid_input"`; the function never raises |
 
 Construct `Reranker(fallback_on_error=False)` to raise `RerankError` instead.
 The failure is always logged under the logger name `fanoos.reranking`.

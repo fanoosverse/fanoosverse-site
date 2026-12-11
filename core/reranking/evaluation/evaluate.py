@@ -22,6 +22,7 @@ Run from the repository root:
 """
 
 import argparse
+import dataclasses
 import json
 import math
 import re
@@ -128,7 +129,8 @@ def evaluate(args):
     if args.runs:
         runs = json.loads(Path(args.runs).read_text(encoding="utf-8"))
 
-    config = RerankerConfig.from_env()
+    # The evaluation always runs the reranker, whatever RERANKER_ENABLED says.
+    config = dataclasses.replace(RerankerConfig.from_env(), enabled=True)
     client = OfflineClient() if args.offline else RerankClient(config)
     reranker = Reranker(config, client, fallback_on_error=False)
     k = args.top_out

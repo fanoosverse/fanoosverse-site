@@ -6,8 +6,11 @@ nothing is hardcoded. The API key and base URL are inherited from the
 EXTRACTOR profile only when the base URL is the same, which prevents
 sending a key to the wrong provider (same rule as llm_config.py).
 
+The module is optional: RERANKER_ENABLED defaults to false, so merging it does
+not change the Retrieval pipeline until someone turns it on.
+
 Variables (all optional except the key and model name):
-    RERANKER_API_KEY, RERANKER_BASE_URL, RERANKER_MODEL,
+    RERANKER_ENABLED, RERANKER_API_KEY, RERANKER_BASE_URL, RERANKER_MODEL,
     RERANKER_ENDPOINT_PATH, RERANKER_TIMEOUT, RERANKER_MAX_RETRIES,
     RERANKER_BACKOFF_SECONDS, RERANKER_TOP_N_INPUT, RERANKER_TOP_N_OUTPUT,
     RERANKER_TEXT_FIELDS
@@ -59,6 +62,7 @@ class RerankerConfig:
     top_n_input: int = 50
     top_n_output: int = 5
     text_fields: tuple[str, ...] = DEFAULT_TEXT_FIELDS
+    enabled: bool = False  # off by default: the module is an optional component
 
     @classmethod
     def from_env(cls) -> "RerankerConfig":
@@ -81,6 +85,7 @@ class RerankerConfig:
             top_n_input=int(_get("TOP_N_INPUT", "50")),
             top_n_output=int(_get("TOP_N_OUTPUT", "5")),
             text_fields=parsed_fields or DEFAULT_TEXT_FIELDS,
+            enabled=_get("ENABLED", "false").lower() in ("1", "true", "yes", "on"),
         )
 
     def missing(self) -> list[str]:

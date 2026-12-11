@@ -114,6 +114,21 @@ for ad in response["results"]:
 
 For typed access use `Reranker().rerank(RerankRequest(...))` directly.
 
+### Converting Qdrant results
+
+Retrieval hits from `client.query_points(...)` are Qdrant objects, but the
+module expects plain dicts. Convert them like this:
+
+```python
+results = [
+    {"id": hit.id, "score": hit.score, "payload": hit.payload}
+    for hit in response.points
+]
+```
+
+`hit.id` is the `point_id` stored when the vectors were loaded. A missing
+`score` or `payload` (`None`) is accepted and treated as `0.0` and `{}`.
+
 ## Error handling
 
 | Situation | Behaviour |

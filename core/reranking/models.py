@@ -12,7 +12,7 @@ the project's sample vector files); both are accepted on input.
 
 from typing import Any
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
 
 class RetrievedItem(BaseModel):
@@ -23,6 +23,18 @@ class RetrievedItem(BaseModel):
     id: str | int = Field(validation_alias=AliasChoices("id", "point_id"))
     score: float = 0.0
     payload: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("score", mode="before")
+    @classmethod
+    def _score_none_is_zero(cls, value):
+        # Qdrant may return no score (None); treat it as 0.0.
+        return 0.0 if value is None else value
+
+    @field_validator("payload", mode="before")
+    @classmethod
+    def _payload_none_is_empty(cls, value):
+        # Qdrant returns payload=None when payloads are not requested.
+        return {} if value is None else value
 
 
 class RerankRequest(BaseModel):

@@ -174,6 +174,11 @@ class RerankerTests(unittest.TestCase):
         self.assertEqual([r["id"] for r in output["results"]], ["p1", "p2"])
         self.assertEqual(output["fallback_reason"], "disabled")
 
+    def test_none_score_and_payload_from_qdrant_are_accepted(self):
+        item = RetrievedItem(id="u1", score=None, payload=None)
+        self.assertEqual(item.score, 0.0)
+        self.assertEqual(item.payload, {})
+
     def test_accepts_point_id_name(self):
         item = RetrievedItem(point_id="p9", score=0.5, payload={"text": "x"})
         self.assertEqual(item.id, "p9")

@@ -25,6 +25,20 @@ try:
 except ImportError:  # python-dotenv is optional for tests
     pass
 
+# Structured fields first, long free text last: if the document is cut at the
+# character limit, the free text is what gets shortened.
+DEFAULT_TEXT_FIELDS = (
+    "role_normalized",
+    "seniority",
+    "domain",
+    "work_mode",
+    "location",
+    "skills_required",
+    "skills_preferred",
+    "tools",
+    "text",
+)
+
 
 def _get(name: str, default: str = "") -> str:
     value = (os.getenv(f"RERANKER_{name}") or "").strip()
@@ -44,7 +58,7 @@ class RerankerConfig:
     backoff_seconds: float = 1.0
     top_n_input: int = 50
     top_n_output: int = 5
-    text_fields: tuple[str, ...] = ("role_normalized", "domain", "skills_required")
+    text_fields: tuple[str, ...] = DEFAULT_TEXT_FIELDS
 
     @classmethod
     def from_env(cls) -> "RerankerConfig":
@@ -54,6 +68,7 @@ class RerankerConfig:
         base_url = _get("BASE_URL", shared_url).strip('"')
         inherited_key = shared_key if base_url == shared_url else ""
         fields = _get("TEXT_FIELDS", "")
+        parsed_fields = tuple(f.strip() for f in fields.split(",") if f.strip())
 
         return cls(
             api_key=_get("API_KEY", inherited_key).strip('"'),
@@ -65,8 +80,7 @@ class RerankerConfig:
             backoff_seconds=float(_get("BACKOFF_SECONDS", "1")),
             top_n_input=int(_get("TOP_N_INPUT", "50")),
             top_n_output=int(_get("TOP_N_OUTPUT", "5")),
-            text_fields=tuple(f.strip() for f in fields.split(",") if f.strip())
-            or ("role_normalized", "domain", "skills_required"),
+            text_fields=parsed_fields or DEFAULT_TEXT_FIELDS,
         )
 
     def missing(self) -> list[str]:

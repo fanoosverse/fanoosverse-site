@@ -1,0 +1,37 @@
+{
+  "_note": "Provisional evaluation queries. 'criteria' marks an ad as relevant when EVERY listed field contains at least one of the listed substrings (case-insensitive). Check the substrings against the real field values before trusting the numbers, or replace 'criteria' with an explicit 'relevant_ids' list.",
+  "queries": [
+    {
+      "query": "برنامه‌نویس بک‌اند پایتون با تجربه جنگو",
+      "criteria": {"role_normalized": ["backend"], "skills_required": ["python"]}
+    },
+    {
+      "query": "کارشناس تحلیل داده با تسلط به SQL",
+      "criteria": {"skills_required": ["sql"], "domain": ["data"]}
+    },
+    {
+      "query": "مهندس یادگیری ماشین",
+      "criteria": {"role_normalized": ["machine learning", "ml engineer"]}
+    },
+    {
+      "query": "برنامه‌نویس فرانت‌اند با ری‌اکت",
+      "criteria": {"skills_required": ["react"]}
+    },
+    {
+      "query": "توسعه‌دهنده ارشد با امکان دورکاری",
+      "criteria": {"seniority": ["senior"], "work_mode": ["remote"]}
+    },
+    {
+      "query": "کارآموز یا جونیور برنامه‌نویسی",
+      "criteria": {"seniority": ["intern", "junior"]}
+    },
+    {
+      "query": "مهندس دواپس با داکر و کوبرنتیز",
+      "criteria": {"skills_required": ["docker", "kubernetes"]}
+    },
+    {
+      "query": "متخصص بینایی ماشین و پردازش تصویر",
+      "criteria": {"skills_required": ["computer vision", "opencv", "image"]}
+    }
+  ]
+}

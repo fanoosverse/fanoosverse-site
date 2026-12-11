@@ -19,8 +19,8 @@ CPU usage are negligible on the 4 GB / 2-core server.
 | Data contracts, config, API client, reranking logic | Done |
 | Unit tests (no network, no API key needed) | Done, 8 tests passing |
 | Live connection to the external API | Pending: API key and provider confirmation |
-| Text fields used to represent an ad | Provisional: to be matched with the real Retrieval payload |
-| Quality evaluation (before/after reranking) | Pending: needs live API and real Retrieval output |
+| Text fields used to represent an ad | Matched to the sample vector files (`payload` keys); to be confirmed against the real Retrieval output |
+| Evaluation script and sample queries | Done (`evaluation/evaluate.py`); real numbers pending live API and real Retrieval output |
 | Resource usage and cost report | Pending: needs live API |
 
 ## Files
@@ -32,7 +32,8 @@ CPU usage are negligible on the 4 GB / 2-core server.
 | `client.py` | HTTP client: timeout, retry with backoff, error classification |
 | `reranker.py` | Main logic and the entry points used by the RAG pipeline |
 | `tests/test_reranker.py` | Unit tests using a fake client |
-| `evaluation/sample_queries.json` | Sample queries for the quality evaluation |
+| `evaluation/sample_queries.json` | Sample queries with relevance criteria |
+| `evaluation/evaluate.py` | Before/after comparison (nDCG, MRR, Precision) and resource usage |
 | `.env.example` | Names of all settings (no secrets) |
 
 ## Setup
@@ -53,7 +54,7 @@ environment variables. See `.env.example`.
 | `RERANKER_BACKOFF_SECONDS` | First wait between attempts, doubled each time | `1` |
 | `RERANKER_TOP_N_INPUT` | How many retrieved ads are sent to the API | `50` |
 | `RERANKER_TOP_N_OUTPUT` | How many ads are returned | `5` |
-| `RERANKER_TEXT_FIELDS` | Comma-separated payload fields used as ad text | `role_normalized,domain,skills_required` |
+| `RERANKER_TEXT_FIELDS` | Comma-separated payload fields used as ad text, in order | `role_normalized,seniority,domain,work_mode,location,skills_required,skills_preferred,tools,text` |
 
 The key is never written in code and is hidden from `repr()` and logs.
 
@@ -73,7 +74,7 @@ The key is never written in code and is hidden from `repr()` and logs.
 ```
 
 - `results` must be ordered best-first, as returned by Retrieval.
-- `id` may be a string or an integer (both are valid Qdrant point ids).
+- `id` may be a string or an integer (both are valid Qdrant point ids). The name `point_id`, used in the project's vector files, is accepted as well.
 - `top_n_input` and `top_n_output` are optional and override the configured defaults.
 
 ### Output (`RerankResponse`)
@@ -138,6 +139,29 @@ built in `RerankClient.rerank()` need to change.
   the tokens billed by the provider.
 - Cost and latency scale with `RERANKER_TOP_N_INPUT`. Measured figures will be
   added here after the live evaluation.
+
+## Evaluation
+
+`evaluation/evaluate.py` compares the ranking before and after reranking with
+nDCG@k, MRR and Precision@k, and prints resource usage (API calls, documents
+and characters sent, average latency).
+
+```
+# With real Retrieval output (preferred): a JSON list of {"query", "results"}
+python -m core.reranking.evaluation.evaluate --runs retrieval_runs.json
+
+# First look using an ads file; "before" order is a keyword stand-in
+python -m core.reranking.evaluation.evaluate --ads path/to/ads.jsonl
+
+# Check that the script works without an API key (numbers are meaningless)
+python -m core.reranking.evaluation.evaluate --ads path/to/ads.jsonl --offline
+```
+
+An ad counts as relevant for a query when every field listed in its
+`criteria` contains at least one of the listed substrings. These criteria are
+provisional and must be checked against the real field values, or replaced
+with explicit `relevant_ids`. A JSON report is written to
+`evaluation/last_report.json`.
 
 ## Tests
 

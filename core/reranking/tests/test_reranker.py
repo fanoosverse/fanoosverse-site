@@ -106,6 +106,12 @@ class RerankerTests(unittest.TestCase):
         self.assertIn("skills_required: sql, excel", text)
         self.assertNotIn("city", text)
 
+    def test_accepts_point_id_name(self):
+        item = RetrievedItem(point_id="p9", score=0.5, payload={"text": "x"})
+        self.assertEqual(item.id, "p9")
+        item = RetrievedItem(id=7, payload={})
+        self.assertEqual(item.id, 7)
+
     def test_document_text_falls_back_to_all_fields(self):
         item = RetrievedItem(id=1, payload={"title": "Some Title"})
         text = build_document_text(item, ("role_normalized",))

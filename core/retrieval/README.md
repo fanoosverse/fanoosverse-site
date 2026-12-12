@@ -115,8 +115,13 @@ Vectors are stored with `on_disk=True`: 100k ads need about 3.3 GB of vectors, w
 
 ## Setup
 
-Dependencies: `qdrant-client`, `pydantic`, `requests`, `python-dotenv` (plus `pytest` for tests).
-Run everything from `core/`.
+Install from the repository root (`requirements-dev.txt` adds `pytest`):
+
+```
+pip install -r core/retrieval/requirements.txt
+```
+
+Run everything else from `core/`.
 
 | Environment variable | Meaning |
 |---|---|
@@ -132,7 +137,11 @@ python -m retrieval.load_vectors ../out/vectors.jsonl                           
 python -m retrieval.load_vectors ../out/vectors.jsonl --url http://localhost:6333
 ```
 
-`load_vectors` stops if the collection already exists. Pass `--recreate` to **delete and re-create** it. The collection has the dense
+`load_vectors` stops if the collection already exists. Pass `--recreate` to **delete and re-create** it.
+It reads the file twice (validation and BM25 statistics, then upsert) and sends 64 points per
+upsert (`--batch-size`), so the loader does not hold the whole file in memory. An invalid line stops
+the run before the collection is touched. If an upload fails part way, run again with `--recreate`.
+Input lines are the `core/embedding` output: `point_id`, `vectors.structured`, `vectors.text`, `payload`. The collection has the dense
 vectors `structured` and `text` (4096, cosine, `on_disk`), the sparse vector `sparse` (BM25),
 and payload indexes for the filter fields. The embedding model of the query must match the
 documents: changing it needs a new collection and a full re-embed.
@@ -143,8 +152,9 @@ documents: changing it needs a new collection and a full re-embed.
 pytest retrieval/test_retrieval.py
 ```
 
-22 tests, no network and no API key: Persian tokenisation, RRF and weighted fusion, every
-filter in both fusion modes, empty query, expired ads, and loading plus multi-vector search.
+26 tests, no network and no API key: Persian tokenisation, RRF and weighted fusion, every
+filter in both fusion modes, empty query, expired ads, loading plus multi-vector search,
+batched loading, and the `core/embedding` sample output.
 
 ## Files
 
@@ -156,7 +166,7 @@ filter in both fusion modes, empty query, expired ads, and loading plus multi-ve
 | `api_embedder.py` | query embedding through the API |
 | `load_vectors.py` | load `vectors.jsonl` into Qdrant |
 | `evaluate.py`, `tune.py`, `measure.py`, `eval/` | quality, tuning and resource measurement |
-| `semantic.py`, `dev_demo.py`, `copy_to_server.py`, `mock.py` | old layout (one 768-dim `dense` vector, local Gemma model), kept for reference. Do not use on the server. `create_service()` never loads Gemma; it raises an error on a collection without `structured` + `text`. `mock.py` is a fake retriever for development |
+| `semantic.py`, `dev_demo.py`, `mock.py` | old layout (one 768-dim `dense` vector, local Gemma model), kept for reference. Do not use on the server. `create_service()` never loads Gemma; it raises an error on a collection without `structured` + `text`. `mock.py` is a fake retriever for development |
 
 ## Known limits
 

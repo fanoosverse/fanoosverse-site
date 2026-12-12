@@ -107,3 +107,72 @@ def test_load_vectors_and_multivector_search(tmp_path):
     for mode in ("semantic", "lexical", "hybrid"):
         hits = service.search(SearchRequest(query="python nlp", mode=mode)).hits
         assert hits[0].ad_id == "nlp"
+
+
+def write_jsonl(path, records):
+    import json
+    path.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+    return str(path)
+
+
+def record(n, text):
+    return {"point_id": f"00000000-0000-0000-0000-{n:012d}",
+            "vectors": {"structured": [1, 0], "text": [0, 1]},
+            "payload": {"document_id": f"ad{n}", "text": text}}
+
+
+def test_load_in_batches_last_line_wins(tmp_path):
+    from retrieval.load_vectors import load
+
+    records = [record(n, "old") for n in range(1, 6)] + [record(1, "new")]
+    client = QdrantClient(":memory:")
+    assert load(client, write_jsonl(tmp_path / "v.jsonl", records), batch_size=2) == 5
+    assert client.count("jobs").count == 5
+    assert client.retrieve("jobs", [records[0]["point_id"]])[0].payload["text"] == "new"
+
+
+def test_invalid_line_keeps_existing_collection(tmp_path):
+    from retrieval.load_vectors import load
+
+    client = QdrantClient(":memory:")
+    load(client, write_jsonl(tmp_path / "good.jsonl", [record(1, "a")]))
+    bad = record(2, "b")
+    del bad["vectors"]["text"]
+    path = write_jsonl(tmp_path / "bad.jsonl", [record(3, "c"), bad])
+    with pytest.raises(SystemExit, match="line 2"):
+        load(client, path, recreate=True)
+    assert client.count("jobs").count == 1
+
+
+def test_existing_collection_needs_recreate(tmp_path):
+    from retrieval.load_vectors import load
+
+    client = QdrantClient(":memory:")
+    path = write_jsonl(tmp_path / "v.jsonl", [record(1, "a")])
+    load(client, path)
+    with pytest.raises(SystemExit, match="--recreate"):
+        load(client, path)
+    assert load(client, path, recreate=True) == 1
+
+
+def test_core_embedding_sample_output():
+    import json
+    from pathlib import Path
+
+    from retrieval.load_vectors import load
+    from retrieval.service import RetrievalService
+
+    path = Path(__file__).parents[1] / "embedding" / "examples" / "sample_output_3ads.jsonl"
+    first = json.loads(path.read_text(encoding="utf-8").splitlines()[0])
+
+    class DocumentEmbedder:
+        def embed_query(self, text):
+            return first["vectors"]["structured"]
+
+    client = QdrantClient(":memory:")
+    assert load(client, str(path)) == 3
+    vectors = client.get_collection("jobs").config.params.vectors
+    assert {name: v.size for name, v in vectors.items()} == {"structured": 4096, "text": 4096}
+    hits = RetrievalService(client, DocumentEmbedder()).search(
+        SearchRequest(query="x", mode="semantic", filters=Filters(include_expired=True))).hits
+    assert hits[0].ad_id == first["payload"]["document_id"]

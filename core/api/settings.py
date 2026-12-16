@@ -5,8 +5,9 @@ Nothing is hardcoded: the RAG address, the key, timeouts and limits all come
 from the environment (or from /core/.env when python-dotenv is installed).
 
 Variables (all optional; defaults are suitable for local development):
-    API_RAG_MODE            "mock" (built-in fake RAG) or "http" (real RAG service)
-    API_RAG_BASE_URL        Base URL of the RAG service, e.g. http://127.0.0.1:9000
+    API_RAG_MODE            "http" (default: the RAG service in core/rag) or
+                            "mock" (built-in fake RAG, for development only)
+    API_RAG_BASE_URL        Base URL of the RAG service (default http://127.0.0.1:9000)
     API_RAG_ENDPOINT        Path of the RAG answer endpoint (default /answer)
     API_RAG_API_KEY         Optional bearer token for the RAG service
     API_RAG_TIMEOUT         Seconds to wait for the RAG service (default 60)
@@ -42,8 +43,8 @@ def _get(name, default=""):
 @dataclass(frozen=True)
 class Settings:
     db_path: str = "chat_sessions.sqlite3"
-    rag_mode: str = "mock"
-    rag_base_url: str = ""
+    rag_mode: str = "http"
+    rag_base_url: str = "http://127.0.0.1:9000"
     rag_endpoint: str = "/answer"
     rag_api_key: str = field(default="", repr=False)  # never printed
     rag_timeout: float = 60.0
@@ -60,8 +61,8 @@ class Settings:
                         if o.strip())
         return cls(
             db_path=_get("DB_PATH", "chat_sessions.sqlite3"),
-            rag_mode=_get("RAG_MODE", "mock").lower(),
-            rag_base_url=_get("RAG_BASE_URL").rstrip("/"),
+            rag_mode=_get("RAG_MODE", "http").lower(),
+            rag_base_url=_get("RAG_BASE_URL", "http://127.0.0.1:9000").rstrip("/"),
             rag_endpoint=_get("RAG_ENDPOINT", "/answer"),
             rag_api_key=_get("RAG_API_KEY"),
             rag_timeout=float(_get("RAG_TIMEOUT", "60")),

@@ -220,5 +220,140 @@ class HttpRagClientTests(unittest.TestCase):
         self.assertEqual(caught.exception.kind, "unavailable")
 
 
+class FakeCoreRag:
+    """A local HTTP server that answers like core/rag (POST /answer, GET /health)."""
+
+    def __init__(self, test, status=200, body=None):
+        self.requests = []
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"status": "ok"}')
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", 0))
+                outer.requests.append(json.loads(self.rfile.read(length)))
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps(body, ensure_ascii=False).encode("utf-8"))
+
+            def log_message(self, *args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        test.addCleanup(server.shutdown)
+        self.base = "http://127.0.0.1:%d" % server.server_address[1]
+
+
+CORE_RAG_ANSWER = {
+    "answer": "یک آگهی مناسب پیدا شد [job_1] و یکی دیگر [job_2].",
+    "status": "success",
+    "sources": [
+        {"id": "job_1", "title": "ML Engineer", "organization": "Acme",
+         "location": "Tehran", "snippet": "متن", "score": 0.91, "url": None},
+        {"id": "job_2", "title": "Data Analyst", "organization": "Beta",
+         "location": "Remote", "snippet": "متن دو", "score": 0.5,
+         "url": "https://example.com/ad/2"},
+        {"id": "job_3", "title": "Bad link", "organization": "", "location": "",
+         "snippet": "", "score": None, "url": "javascript:alert(1)"},
+    ],
+}
+
+
+class CoreRagContractTests(unittest.TestCase):
+    """The chat API against the contract documented in core/rag/README.md."""
+
+    def test_success_keeps_citations_sources_and_only_web_links(self):
+        server = FakeCoreRag(self, body=CORE_RAG_ANSWER)
+        client = HttpRagClient(server.base, "/answer", timeout=5)
+        result = client.answer("سوال", [{"role": "user", "content": "a"}], "s1")
+        self.assertIn("[job_1]", result.answer)
+        self.assertEqual([s["id"] for s in result.sources],
+                         ["job_1", "job_2", "job_3"])
+        self.assertIsNone(result.sources[0]["url"])
+        self.assertEqual(result.sources[1]["url"], "https://example.com/ad/2")
+        self.assertIsNone(result.sources[2]["url"])
+        sent = server.requests[0]
+        self.assertEqual(sent["query"], "سوال")
+        self.assertEqual(sent["session_id"], "s1")
+        self.assertEqual(sent["top_k"], 5)
+
+    def test_insufficient_info_is_a_normal_answer_without_sources(self):
+        body = {"answer": "اطلاعات کافی نیست.", "status": "insufficient_info",
+                "sources": []}
+        server = FakeCoreRag(self, body=body)
+        result = HttpRagClient(server.base, "/answer", timeout=5).answer("q", [], "s")
+        self.assertEqual(result.sources, [])
+        self.assertIn("کافی نیست", result.answer)
+
+    def test_error_codes_of_core_rag_are_mapped(self):
+        cases = [(504, "llm_timeout", "timeout"),
+                 (502, "llm_bad_response", "bad_response"),
+                 (502, "context_too_large", "bad_response"),
+                 (502, "retrieval_failed", "unavailable"),
+                 (502, "llm_unavailable", "unavailable"),
+                 (500, "internal", "unavailable")]
+        for status, code, kind in cases:
+            server = FakeCoreRag(self, status=status,
+                                 body={"error": {"code": code, "message": "x"}})
+            client = HttpRagClient(server.base, "/answer", timeout=5)
+            with self.assertRaises(RagError, msg=code) as caught:
+                client.answer("q", [], "s")
+            self.assertEqual(caught.exception.kind, kind, code)
+
+    def test_health_reports_whether_the_rag_service_is_reachable(self):
+        server = FakeCoreRag(self, body=CORE_RAG_ANSWER)
+        client = HttpRagClient(server.base, "/answer", timeout=5)
+        self.assertTrue(client.describe()["reachable"])
+        down = HttpRagClient("http://127.0.0.1:9", "/answer", timeout=2)
+        refused = urllib.error.URLError(ConnectionRefusedError("refused"))
+        with mock.patch("urllib.request.urlopen", side_effect=refused):
+            self.assertFalse(down.describe()["reachable"])
+
+    def test_chat_api_end_to_end_with_core_rag(self):
+        server = FakeCoreRag(self, body=CORE_RAG_ANSWER)
+        folder = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(folder, True))
+        settings = Settings(db_path=str(Path(folder) / "t.sqlite3"),
+                            frontend_dir=str(Path(folder) / "none"),
+                            rag_mode="http", rag_base_url=server.base)
+        client = TestClient(create_app(settings))
+        data = client.post("/api/chat", json={"message": "سلام"}).json()
+        self.assertIn("[job_1]", data["answer"])
+        self.assertEqual([s["id"] for s in data["sources"]],
+                         ["job_1", "job_2", "job_3"])
+        self.assertEqual(data["sources"][1]["url"], "https://example.com/ad/2")
+        sid = data["session_id"]
+        stored = client.get(f"/api/sessions/{sid}/messages").json()["messages"]
+        self.assertEqual(stored[1]["sources"][1]["url"], "https://example.com/ad/2")
+        health = client.get("/api/health").json()
+        self.assertEqual(health["rag_mode"], "http")
+        self.assertTrue(health["components"]["reachable"])
+
+    def test_chat_api_maps_core_rag_timeout_to_504(self):
+        server = FakeCoreRag(self, status=504,
+                             body={"error": {"code": "llm_timeout", "message": "x"}})
+        folder = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(folder, True))
+        settings = Settings(db_path=str(Path(folder) / "t.sqlite3"),
+                            frontend_dir=str(Path(folder) / "none"),
+                            rag_mode="http", rag_base_url=server.base)
+        response = TestClient(create_app(settings)).post(
+            "/api/chat", json={"message": "سلام"})
+        self.assertEqual(response.status_code, 504)
+        self.assertEqual(response.json()["error"]["code"], "rag_timeout")
+
+    def test_default_settings_point_to_the_core_rag_service(self):
+        defaults = Settings()
+        self.assertEqual(defaults.rag_mode, "http")
+        self.assertEqual(defaults.rag_base_url, "http://127.0.0.1:9000")
+
+
 if __name__ == "__main__":
     unittest.main()

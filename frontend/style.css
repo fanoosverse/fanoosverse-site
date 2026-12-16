@@ -124,6 +124,23 @@ body {
 }
 .source-meta { font-size: 13px; color: var(--muted); }
 .source-snippet { font-size: 14px; margin-top: 4px; }
+.source-link { display: inline-block; margin-top: 4px; font-size: 13px; color: var(--accent); }
+.source.flash { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.cite {
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  min-width: 20px;
+  padding: 2px 6px;
+  margin: 0 2px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--accent);
+  color: var(--accent-text);
+  cursor: pointer;
+  vertical-align: baseline;
+}
 
 .welcome {
   margin: auto;

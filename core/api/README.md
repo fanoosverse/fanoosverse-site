@@ -1,116 +1,74 @@
 # Chat API (`core/api`) and chat interface (`frontend/`)
 
-MVP of the Fanoos chat: a user sends a question, the API asks the RAG pipeline,
-and the answer is shown together with the job ads it is based on (sources).
+The Fanoos chat. The API stores sessions and history and asks the central RAG
+service (`core/rag`) for every answer; the page shows the answer with its
+sources. There is no RAG logic in this folder.
 
 ```
-browser (frontend/)  ->  Nginx  ->  chat API (core/api)  ->  RAG pipeline  ->  Retrieval -> Reranking
+browser (frontend/) -> Nginx -> chat API (core/api) --HTTP--> RAG service (core/rag)
+                                                               Retrieval -> Reranking -> Generation
 ```
 
 ## Status
 
-| Item | State |
+| Part | State |
 |------|-------|
-| Chat API, sessions and history (SQLite), error handling | Done, 16 tests passing |
-| Chat interface (RTL, responsive, loading, errors, sources) | Done, checked end to end with a simulated browser |
-| Connection to the real RAG service | Ready (`API_RAG_MODE=http`), pending the RAG owner's confirmation of the contract below |
-| Resume upload API | Not included in this MVP |
-| Live test with the real RAG | Pending: RAG is not available yet; a built-in mock RAG is used meanwhile |
+| Chat API: sessions, history (SQLite), one error format, `/api/health` | Done, tested |
+| Chat page: RTL, responsive, loading, errors with retry, sources, citations | Done, checked end to end with a simulated browser |
+| Connection to `core/rag` (`API_RAG_MODE=http`) | Done and tested against a local server that answers exactly like the contract in `core/rag/README.md` (success, `insufficient_info`, all error codes). Not yet run against a real `core/rag` instance from this repository |
+| Retrieval, reranking, generation | Live in `core/rag`, not here |
+| Resume upload | Not included |
 
-## Files
+`GET /api/health` shows the mode in use and whether the RAG service answers its
+`/health` check (`"reachable": true`).
 
-| File | Purpose |
-|------|---------|
-| `main.py` | The API: routes, validation, one standard error format |
-| `asgi.py` | Entry point used by uvicorn |
-| `settings.py` | Settings from environment variables (nothing hardcoded) |
-| `db.py` | Sessions and messages in SQLite |
-| `rag_client.py` | Connection to RAG: `HttpRagClient` (real) and `MockRagClient` (development) |
-| `tests/test_api.py` | Tests with a fake RAG and a local HTTP server |
-| `../../frontend/` | Static chat page (`index.html`, `style.css`, `app.js`), no build step |
+## Run
 
-## Run locally
+1. Start the RAG service (see `core/rag/README.md` for its settings and keys):
 
-From the repository root:
+   ```
+   RAG_RETRIEVER=retrieval uvicorn core.rag.server:app --host 127.0.0.1 --port 9000
+   ```
 
-```
-pip install -r core/api/requirements.txt
-uvicorn core.api.asgi:app --port 8000
-```
+2. Start the chat API from the repository root:
 
-Open `http://127.0.0.1:8000`. The API also serves the `frontend/` folder, so
-this one command runs the whole MVP. API docs: `http://127.0.0.1:8000/api/docs`.
+   ```
+   pip install -r core/api/requirements.txt
+   API_RAG_MODE=http API_RAG_BASE_URL=http://127.0.0.1:9000 uvicorn core.api.asgi:app --port 8000
+   ```
 
-Without any setting the API uses the **mock RAG**, which searches a few built-in
-ads (or the ads file given in `API_MOCK_ADS_PATH`). Its answers say that they
-are test answers.
+   `http` and `http://127.0.0.1:9000` are the defaults, so the two variables
+   can be left out.
+
+3. Open `http://127.0.0.1:8000` (the API also serves `frontend/`).
+
+For development without the RAG service, `API_RAG_MODE=mock` answers from a
+few built-in ads (the answer says it is a test answer).
 
 ## Settings
 
+Put them in `/core/.env` (never commit it) or in real environment variables.
+See `core/api/.env.example`.
+
 | Variable | Meaning | Default |
 |----------|---------|---------|
-| `API_RAG_MODE` | `mock` or `http` | `mock` |
-| `API_RAG_BASE_URL` | Base URL of the RAG service | none (required for `http`) |
+| `API_RAG_MODE` | `http` (the RAG service) or `mock` (development only) | `http` |
+| `API_RAG_BASE_URL` | Base URL of the RAG service | `http://127.0.0.1:9000` |
 | `API_RAG_ENDPOINT` | Path of the answer endpoint | `/answer` |
-| `API_RAG_API_KEY` | Optional bearer token for RAG | none |
-| `API_RAG_TIMEOUT` | Seconds to wait for RAG | `60` |
-| `API_DB_PATH` | SQLite file | `chat_sessions.sqlite3` |
-| `API_HISTORY_TURNS` | Previous messages sent to RAG | `6` |
+| `API_RAG_API_KEY` | Optional bearer token for the RAG service | none |
+| `API_RAG_TIMEOUT` | Seconds to wait for the RAG service | `60` |
+| `API_HISTORY_TURNS` | Previous messages sent to the RAG service | `6` |
 | `API_MAX_MESSAGE_CHARS` | Longest accepted message | `2000` |
+| `API_DB_PATH` | SQLite file for sessions | `chat_sessions.sqlite3` |
 | `API_SESSION_TTL_DAYS` | Sessions older than this are deleted at startup | `7` |
 | `API_CORS_ORIGINS` | Allowed origins, comma-separated (empty = none) | empty |
 | `API_FRONTEND_DIR` | Folder served at `/` | `<repo>/frontend` |
-| `API_MOCK_ADS_PATH` | `.jsonl` of ads for the mock RAG | none |
 
-Values can be placed in `/core/.env` (never commit it). Do not commit the
-`*.sqlite3` database files either.
+The RAG service can take several seconds, and it retries its own model calls.
+If answers often end with "took too long", raise `API_RAG_TIMEOUT` (and the
+Nginx `proxy_read_timeout`; the page itself gives up after 90 seconds).
 
-## API
-
-All routes are under `/api`. Errors always look like
-`{"error": {"code": "...", "message": "..."}}`.
-
-| Method and path | Purpose |
-|-----------------|---------|
-| `GET /api/health` | Liveness check |
-| `POST /api/sessions` | Create an empty session |
-| `GET /api/sessions/{id}/messages` | Conversation history |
-| `DELETE /api/sessions/{id}` | Delete a session |
-| `POST /api/chat` | Ask a question |
-
-`POST /api/chat`
-
-```json
-{"message": "ML engineer with PyTorch", "session_id": null}
-```
-
-`session_id` is optional; when it is missing a new session is created.
-
-```json
-{
-  "session_id": "3f2c...",
-  "message_id": 12,
-  "answer": "text of the answer",
-  "sources": [
-    {"id": "job_123", "title": "Machine Learning Engineer", "organization": "Acme",
-     "location": "Tehran", "snippet": "first 240 characters of the ad", "score": 0.91}
-  ],
-  "latency_ms": 840.2
-}
-```
-
-| Status | `code` | Meaning |
-|--------|--------|---------|
-| 404 | `session_not_found` | Unknown session id |
-| 422 | `invalid_request`, `message_too_long` | Bad request body |
-| 504 | `rag_timeout` | RAG did not answer in time |
-| 502 | `rag_unavailable`, `rag_bad_response` | RAG is down or answered with an invalid body |
-| 500 | `internal_error` | Unexpected error |
-
-When RAG fails, nothing is stored for that exchange, so the user can retry
-without duplicate messages.
-
-## Contract with the RAG service (to be confirmed with the RAG owner)
+## Contract with `core/rag`
 
 The API calls `POST {API_RAG_BASE_URL}{API_RAG_ENDPOINT}`:
 
@@ -120,40 +78,70 @@ The API calls `POST {API_RAG_BASE_URL}{API_RAG_ENDPOINT}`:
  "top_k": 5}
 ```
 
-and expects:
+and reads:
 
 ```json
-{"answer": "text", "sources": [
-  {"id": "job_123", "title": "...", "organization": "...", "location": "...",
-   "snippet": "...", "score": 0.91}]}
+{"answer": "text with [job_123] citations", "status": "success",
+ "sources": [{"id": "job_123", "title": "...", "organization": "...", "location": "...",
+              "snippet": "...", "score": 0.91, "url": null}]}
 ```
 
-Sources may also be the output items of the reranking module
-(`{"id", "rerank_score", "payload": {...}}`); the API converts both shapes.
-If the real RAG needs a different shape, only `rag_client.py` changes.
+- `status` is `success` or `insufficient_info` (an answer without sources).
+- Citations are ad ids in square brackets (`[job_123]`, also `[job_1, job_2]`).
+  The page replaces each id that matches a source with a numbered button that
+  opens and highlights that source card; other text in brackets is left alone.
+- `url` is passed on only when it starts with `http://` or `https://`; the
+  source card then has a "view ad" link.
+- Errors of `core/rag` (HTTP 504 or `llm_timeout` -> `rag_timeout`; `llm_bad_response`
+  and `context_too_large` -> `rag_bad_response`; anything else, including
+  `retrieval_failed` and `llm_unavailable` -> `rag_unavailable`) are shown to the
+  user with a retry button, and nothing is stored for a failed question.
+
+## API
+
+All routes are under `/api`; errors always look like
+`{"error": {"code": "...", "message": "..."}}`.
+
+| Method and path | Purpose |
+|-----------------|---------|
+| `GET /api/health` | Liveness check, mode and RAG reachability |
+| `POST /api/sessions` | Create an empty session |
+| `GET /api/sessions/{id}/messages` | Conversation history (with sources) |
+| `DELETE /api/sessions/{id}` | Delete a session |
+| `POST /api/chat` | Ask a question |
+
+`POST /api/chat` takes `{"message": "...", "session_id": null}` (`session_id` is
+optional) and returns `session_id`, `message_id`, `answer`, `sources` (same
+fields as above, `url` included) and `latency_ms`.
+
+| Status | `code` | Meaning |
+|--------|--------|---------|
+| 404 | `session_not_found` | Unknown session id (the page starts a new session) |
+| 422 | `invalid_request`, `message_too_long` | Bad request body |
+| 504 | `rag_timeout` | The RAG service did not answer in time |
+| 502 | `rag_unavailable`, `rag_bad_response` | The RAG service is down or answered badly |
+| 500 | `internal_error` | Unexpected error |
 
 ## Deployment on the server (Ubuntu, 4 GB RAM, 2 cores)
 
-1. Install the API: `pip install -r core/api/requirements.txt`.
-2. Run it with two workers (about 120 MB of memory in total in our test):
+1. Run `core/rag` as a service on `127.0.0.1:9000`.
+2. `pip install -r core/api/requirements.txt`, then
+   `uvicorn core.api.asgi:app --host 127.0.0.1 --port 8000 --workers 2`
+   (about 120 MB in total in our test) and keep it alive with systemd.
+3. Serve `frontend/` with Nginx and proxy `/api/` to the API
+   (`frontend/nginx.conf.example`).
 
-   ```
-   uvicorn core.api.asgi:app --host 127.0.0.1 --port 8000 --workers 2
-   ```
+The chat API itself does almost no work; no model runs in it.
 
-   Keep it alive with a systemd service (or any process manager).
-3. Serve `frontend/` with Nginx and proxy `/api/` to the API. Use
-   `frontend/nginx.conf.example` as a starting point.
-4. Heavy work (retrieval, reranking, the language model) stays inside the RAG
-   service. The chat API itself does almost no computation.
+## Known limits
 
-## Resource usage (measured with the mock RAG)
-
-- Memory: about 25 MB for the parent process and about 48 MB for each of the
-  two workers.
-- Latency of the API itself: about 4 ms per request. The real latency of a
-  chat answer will be dominated by RAG (retrieval, reranking and generation).
-- Disk: the SQLite file grows by a few hundred bytes per message.
+- `core/rag` accepts `session_id` and `history` but does not use them yet, so
+  follow-up questions are answered without conversation memory (the history is
+  still stored and shown).
+- No user accounts: a session is identified only by its random id.
+- No rate limiting; use `limit_req` in Nginx before opening the site.
+- Resume upload is not implemented.
+- SQLite files must stay out of Git (`*.sqlite3`, `*.sqlite3-wal`, `*.sqlite3-shm` are in `.gitignore`).
 
 ## Tests
 
@@ -163,11 +151,3 @@ python -m unittest core.api.tests.test_api -v
 ```
 
 No network and no key are needed.
-
-## Known limits of this MVP
-
-- No user accounts: a session is identified only by its random id, kept in the
-  browser. Anyone who knows an id can read that session.
-- No rate limiting. Put it in Nginx (`limit_req`) before opening the site to
-  the public.
-- Resume upload is not implemented.

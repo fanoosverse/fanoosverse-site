@@ -142,12 +142,68 @@
     return "";
   }
 
+  function isWebLink(url) {
+    return typeof url === "string" && /^https?:\/\//i.test(url);
+  }
+
+  /*
+   * The RAG service writes citations as the ad id in square brackets, for
+   * example "[job_123]" or "[job_1, job_2]". Each id that matches a source is
+   * shown as a numbered button that opens and highlights that source card;
+   * anything else in brackets stays as plain text.
+   */
+  function renderAnswer(text, sources) {
+    var numberById = {};
+    sources.forEach(function (source, index) {
+      numberById[String(source.id)] = index + 1;
+    });
+    var paragraph = el("p");
+    var pattern = /\[([^\[\]]{1,200})\]/g;
+    var last = 0;
+    var match;
+    while ((match = pattern.exec(text)) !== null) {
+      var numbers = match[1].split(/[,;،]/).map(function (part) {
+        return numberById[part.trim()];
+      });
+      var known = numbers.length > 0 && numbers.every(function (n) { return !!n; });
+      if (!known) { continue; }
+      if (match.index > last) {
+        paragraph.appendChild(document.createTextNode(text.slice(last, match.index)));
+      }
+      numbers.forEach(function (n) { paragraph.appendChild(citationButton(n)); });
+      last = match.index + match[0].length;
+    }
+    if (last < text.length) {
+      paragraph.appendChild(document.createTextNode(text.slice(last)));
+    }
+    return paragraph;
+  }
+
+  function citationButton(number) {
+    var button = el("button", "cite", String(number));
+    button.type = "button";
+    button.setAttribute("aria-label", "آگهی شماره " + number);
+    button.addEventListener("click", function () {
+      var bubble = button.closest(".bubble");
+      var details = bubble && bubble.querySelector("details.sources");
+      if (!details) { return; }
+      details.open = true;
+      var card = details.querySelector('.source[data-n="' + number + '"]');
+      if (!card) { return; }
+      card.classList.add("flash");
+      setTimeout(function () { card.classList.remove("flash"); }, 1600);
+      if (card.scrollIntoView) { card.scrollIntoView({ block: "nearest", behavior: "smooth" }); }
+    });
+    return button;
+  }
+
   function renderSources(sources) {
     var details = el("details", "sources");
     details.appendChild(el("summary", null, "منابع (" + sources.length + ")"));
     var list = el("ol", "source-list");
     sources.forEach(function (source, index) {
       var item = el("li", "source");
+      item.setAttribute("data-n", String(index + 1));
       var title = el("div", "source-title");
       title.appendChild(el("span", "source-num", String(index + 1)));
       title.appendChild(document.createTextNode(source.title || "آگهی بدون عنوان"));
@@ -156,6 +212,13 @@
         .filter(function (part) { return part; }).join(" · ");
       if (meta) { item.appendChild(el("div", "source-meta", meta)); }
       if (source.snippet) { item.appendChild(el("div", "source-snippet", source.snippet)); }
+      if (isWebLink(source.url)) {
+        var link = el("a", "source-link", "مشاهده آگهی");
+        link.href = source.url;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        item.appendChild(link);
+      }
       list.appendChild(item);
     });
     details.appendChild(list);
@@ -166,9 +229,12 @@
     removeWelcome();
     var row = el("div", "msg msg-" + role);
     var bubble = el("div", "bubble");
-    bubble.appendChild(el("p", null, text));
-    if (role === "assistant" && sources && sources.length) {
+    var hasSources = role === "assistant" && sources && sources.length;
+    if (hasSources) {
+      bubble.appendChild(renderAnswer(text, sources));
       bubble.appendChild(renderSources(sources));
+    } else {
+      bubble.appendChild(el("p", null, text));
     }
     row.appendChild(bubble);
     messagesEl.appendChild(row);

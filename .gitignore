@@ -23,3 +23,8 @@ converter.py
 ignore_starting.txt
 #--API keys--
 pass.env
+
+# added by the chat API work
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm

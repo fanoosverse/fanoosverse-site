@@ -7,6 +7,9 @@ folder. It talks to the chat API under `/api` (see `core/api/README.md`).
 - Right-to-left, responsive layout for phones and desktops, light and dark theme.
 - Loading indicator, error message with a retry button, example questions.
 - Every answer shows its sources (the ads it is based on) in an expandable list.
+- Citations written by the RAG service as `[ad_id]` become numbered buttons that
+  open and highlight the matching source card; a source with a web link shows
+  a "view ad" link.
 - The session id is kept in the browser (`localStorage`); "New chat" starts over.
 - To call an API on another origin, define `window.FANOOS_API_BASE` before
   `app.js` and set `API_CORS_ORIGINS` on the API.

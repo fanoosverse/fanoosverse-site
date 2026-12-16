@@ -61,6 +61,7 @@ class Source(BaseModel):
     location: str = ""
     snippet: str = ""
     score: float | None = None
+    url: str | None = None
 
 
 class ChatResponse(BaseModel):
@@ -117,7 +118,9 @@ def create_app(settings=None, rag=None, store=None):
 
     @app.get("/api/health")
     def health():
-        return {"status": "ok", "rag_mode": settings.rag_mode}
+        describe = getattr(rag, "describe", None)
+        return {"status": "ok", "rag_mode": settings.rag_mode,
+                "components": describe() if callable(describe) else {}}
 
     @app.post("/api/sessions")
     def create_session():

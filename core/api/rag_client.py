@@ -11,24 +11,30 @@ Two implementations are provided:
                    RAG exists.
     HttpRagClient  Calls the real RAG service over HTTP.
 
-Contract with the real RAG service (to be confirmed with the RAG owner):
+The real RAG is the central service in core/rag (see core/rag/README.md):
 
-    POST {API_RAG_BASE_URL}{API_RAG_ENDPOINT}
+    POST {API_RAG_BASE_URL}{API_RAG_ENDPOINT}      (default /answer)
     request : {"query": str, "session_id": str,
                "history": [{"role": "user"|"assistant", "content": str}],
                "top_k": int}
-    response: {"answer": str,
+    response: {"answer": "text with [job_id] citations",
+               "status": "success" | "insufficient_info",
                "sources": [{"id", "title", "organization", "location",
-                            "snippet", "score"}]}
+                            "snippet", "score", "url"}]}
+    errors  : HTTP 422/502/504/500 with {"error": {"code": ...}}
 
-Sources may also be raw reranker output items ({"id", "rerank_score",
-"payload": {...}}); normalize_source() converts both shapes.
+The citations in the answer are ad ids written in square brackets; the chat
+page turns them into numbers that point to the matching source card.
+normalize_source() also accepts raw reranker items ({"id", "rerank_score",
+"payload": {...}}).
 """
 
 import json
 import re
 import socket
+import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -73,24 +79,69 @@ def normalize_source(raw):
         return ""
 
     score = raw.get("rerank_score", raw.get("score"))
+    url = raw.get("url")
     return {
-        "id": raw.get("id", raw.get("point_id", raw.get("document_id", ""))),
+        "id": raw.get("id", raw.get("point_id", raw.get("ad_id", raw.get("document_id", "")))),
         "title": pick("title", "role_title", "role_normalized"),
         "organization": pick("organization"),
         "location": pick("location"),
         "snippet": pick("snippet", "text")[:SNIPPET_CHARS],
         "score": float(score) if isinstance(score, (int, float)) else None,
+        # only web links are passed on to the page
+        "url": url if isinstance(url, str) and url.startswith(("http://", "https://")) else None,
     }
 
 
+# Error codes of core/rag (HTTP body {"error": {"code": ...}}) and how the chat
+# API reports them: timeouts stay timeouts, an unusable model answer is a bad
+# response, everything else means "the RAG service is unavailable".
+_TIMEOUT_CODES = {"llm_timeout"}
+_BAD_RESPONSE_CODES = {"llm_bad_response", "context_too_large"}
+
+
+def _error_from_http(err):
+    code = ""
+    try:
+        body = json.loads(err.read().decode("utf-8"))
+        code = str((body.get("error") or {}).get("code") or "")
+    except Exception:
+        pass
+    message = f"RAG service returned HTTP {err.code}" + (f" ({code})" if code else "")
+    if err.code == 504 or code in _TIMEOUT_CODES:
+        return RagError(message, "timeout")
+    if code in _BAD_RESPONSE_CODES:
+        return RagError(message, "bad_response")
+    return RagError(message, "unavailable")
+
+
 class HttpRagClient:
-    """Calls the real RAG service."""
+    """Calls the RAG service (core/rag) over HTTP."""
 
     def __init__(self, base_url, endpoint, api_key="", timeout=60.0, top_k=5):
         self.url = base_url.rstrip("/") + endpoint
         self.api_key = api_key
         self.timeout = timeout
         self.top_k = top_k
+
+    def describe(self):
+        return {"mode": "http", "service": self.url,
+                "reachable": self._reachable()}
+
+    def _reachable(self):
+        """GET /health of the RAG service (cached for 10 seconds)."""
+        now = time.time()
+        cached = getattr(self, "_health_cache", None)
+        if cached and now - cached[0] < 10:
+            return cached[1]
+        parts = urllib.parse.urlsplit(self.url)
+        health_url = f"{parts.scheme}://{parts.netloc}/health"
+        try:
+            with urllib.request.urlopen(health_url, timeout=2) as response:
+                ok = response.status == 200
+        except Exception:
+            ok = False
+        self._health_cache = (now, ok)
+        return ok
 
     def answer(self, query, history, session_id):
         body = json.dumps({"query": query, "session_id": session_id,
@@ -107,8 +158,7 @@ class HttpRagClient:
         except (socket.timeout, TimeoutError) as err:
             raise RagError("RAG service timed out", "timeout") from err
         except urllib.error.HTTPError as err:
-            raise RagError("RAG service returned HTTP " + str(err.code),
-                           "unavailable") from err
+            raise _error_from_http(err) from err
         except urllib.error.URLError as err:
             if isinstance(err.reason, (socket.timeout, TimeoutError)):
                 raise RagError("RAG service timed out", "timeout") from err
@@ -193,6 +243,9 @@ class MockRagClient:
                 return ads
         return BUILTIN_ADS
 
+    def describe(self):
+        return {"mode": "mock", "note": "built-in demo ads, not a real RAG"}
+
     def _score(self, query_words, ad):
         payload = ad["payload"]
         haystack = _words(" ".join(_text(payload.get(name)) for name in (
@@ -219,7 +272,7 @@ class MockRagClient:
                                        "score": float(score)})
             sources.append(source)
             lines.append(f"{number}. {source['title']} در {source['organization']}"
-                         f" ({source['location']}) [{number}]")
+                         f" ({source['location']}) [{source['id']}]")
         text = ("(پاسخ آزمایشی، سامانه واقعی هنوز وصل نشده است) "
                 f"{len(top)} آگهی مرتبط پیدا شد:\n" + "\n".join(lines))
         return RagAnswer(text, sources)
